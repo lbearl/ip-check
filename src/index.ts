@@ -1,102 +1,120 @@
-type CfProps = {
-  asn?: number;
-  asOrganization?: string;
-  continent?: string;
-  country?: string;
-  region?: string;
-  regionCode?: string;
-  city?: string;
-  postalCode?: string;
-  metroCode?: string;
-  latitude?: string | number;
-  longitude?: string | number;
-  timezone?: string;
-  colo?: string;
-  clientTcpRtt?: number;
-  httpProtocol?: string;
-  tlsVersion?: string;
+import { getClientIp } from "./ip";
+import { chooseFormat, type Format } from "./negotiate";
+
+export interface Env {
+  /** Optional. Per-client rate limiter (see wrangler.toml). The worker runs without it. */
+  RATE_LIMITER?: RateLimit;
+}
+
+const ALLOWED_METHODS = "GET, HEAD, OPTIONS";
+
+// Responses depend on the caller's address, so nothing may be cached anywhere.
+const BASE_HEADERS: Record<string, string> = {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "access-control-allow-origin": "*",
+  vary: "Accept",
 };
+
+function plain(body: string, status: number, extra: Record<string, string> = {}): Response {
+  return new Response(body, {
+    status,
+    headers: { ...BASE_HEADERS, "content-type": "text/plain; charset=utf-8", ...extra },
+  });
+}
+
+function send(data: Record<string, unknown>, format: Format, textBody: string): Response {
+  const isJson = format === "json";
+  return new Response(isJson ? JSON.stringify(data) + "\n" : textBody, {
+    headers: {
+      ...BASE_HEADERS,
+      "content-type": isJson ? "application/json; charset=utf-8" : "text/plain; charset=utf-8",
+    },
+  });
+}
+
+function detailsText(details: Record<string, unknown>): string {
+  return (
+    Object.entries(details)
+      .filter(([, value]) => value !== null && value !== undefined)
+      .map(([key, value]) => `${key}: ${value}`)
+      .join("\n") + "\n"
+  );
+}
+
+function handleRoot(ip: string, format: Format): Response {
+  return send({ ip }, format, ip + "\n");
+}
+
+function handleDetails(request: Request, ip: string, format: Format): Response {
+  const cf = request.cf;
+  const details = {
+    ip,
+    asn: cf?.asn ?? null,
+    isp: cf?.asOrganization ?? null,
+    continent: cf?.continent ?? null,
+    country: cf?.country ?? null,
+    region: cf?.region ?? cf?.regionCode ?? null,
+    city: cf?.city ?? null,
+    postalCode: cf?.postalCode ?? null,
+    latitude: cf?.latitude ?? null,
+    longitude: cf?.longitude ?? null,
+    timezone: cf?.timezone ?? null,
+    colo: cf?.colo ?? null,
+    clientTcpRtt: cf?.clientTcpRtt ?? null,
+    httpProtocol: cf?.httpProtocol ?? null,
+    tlsVersion: cf?.tlsVersion ?? null,
+  };
+  return send(details, format, detailsText(details));
+}
 
 export default {
-  async fetch(request: Request): Promise<Response> {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const { method } = request;
+
+    if (method === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          ...BASE_HEADERS,
+          allow: ALLOWED_METHODS,
+          "access-control-allow-methods": ALLOWED_METHODS,
+          "access-control-allow-headers": "Accept",
+        },
+      });
+    }
+
+    if (method !== "GET" && method !== "HEAD") {
+      return plain("Method Not Allowed\n", 405, { allow: ALLOWED_METHODS });
+    }
+
     const url = new URL(request.url);
-    const path = url.pathname;
-
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      return new Response("Method Not Allowed", { status: 405 });
+    if (url.pathname !== "/" && url.pathname !== "/details") {
+      return respondFor(method, plain("Not Found\n", 404));
     }
 
-    const respond = (body: string | object, json: boolean, head = false) => {
-      const headers = {
-        "cache-control": "no-store",
-        "content-type": json ? "application/json; charset=utf-8"
-                             : "text/plain; charset=utf-8",
-      };
-      if (head) return new Response(null, { headers });
-      return new Response(json ? JSON.stringify(body) + "\n" : String(body), { headers });
-    };
+    const ip = getClientIp(request);
+    if (!ip) {
+      return respondFor(method, plain("Unable to determine client IP\n", 500));
+    }
 
-    // --- IP extraction (force IPv4 when present)
-    const ipv4Re = /(\d{1,3}\.){3}\d{1,3}/;
-    const candidates = [
-      request.headers.get("cf-connecting-ip"),
-      ...(request.headers.get("x-forwarded-for")?.split(",").map(s => s.trim()) ?? []),
-      request.headers.get("x-real-ip"),
-    ].filter(Boolean) as string[];
-
-    const ipv4 = candidates.map(c => c.match(ipv4Re)?.[0]).find(Boolean);
-    const ip = ipv4 ?? candidates[0] ?? "0.0.0.0";
-
-    // --- Negotiation
-    const qType = url.searchParams.get("type")?.toLowerCase();
-    const accept = (request.headers.get("accept") || "").toLowerCase();
-    const contentType = (request.headers.get("content-type") || "").toLowerCase();
-    const forceJson = qType === "json";
-    const forceText = qType === "text";
-    const headerWantsJson =
-      accept.includes("application/json") ||
-      contentType.includes("application/json") ||
-      accept.includes("json");
-    const respondJson = forceJson || (!forceText && headerWantsJson);
-
-    // --- /details endpoint
-    if (path === "/details") {
-      const cf = (request as any).cf as CfProps | undefined;
-
-      const details = {
-        ip,
-        asn: cf?.asn ?? null,
-        isp: cf?.asOrganization ?? null,
-        continent: cf?.continent ?? null,
-        country: cf?.country ?? null,
-        region: cf?.region ?? cf?.regionCode ?? null,
-        city: cf?.city ?? null,
-        postalCode: cf?.postalCode ?? null,
-        latitude: cf?.latitude ?? null,
-        longitude: cf?.longitude ?? null,
-        timezone: cf?.timezone ?? null,
-        // extra diagnostics (optional):
-        colo: cf?.colo ?? null,
-        clientTcpRtt: cf?.clientTcpRtt ?? null,
-        httpProtocol: cf?.httpProtocol ?? null,
-        tlsVersion: cf?.tlsVersion ?? null,
-      };
-
-      if (request.method === "HEAD") return respond("", respondJson, true);
-
-      if (forceText) {
-        // simple plaintext dump
-        const lines = Object.entries(details)
-          .map(([k, v]) => `${k}: ${v ?? ""}`)
-          .join("\n") + "\n";
-        return respond(lines, false);
+    if (env.RATE_LIMITER) {
+      const { success } = await env.RATE_LIMITER.limit({ key: ip });
+      if (!success) {
+        return respondFor(method, plain("Too Many Requests\n", 429, { "retry-after": "60" }));
       }
-      return respond(details, true);
     }
 
-    // --- root endpoint: just IP
-    if (request.method === "HEAD") return respond("", respondJson, true);
-    if (respondJson) return respond({ ip }, true);
-    return respond(ip + "\n", false);
+    const accept = request.headers.get("accept");
+    const response =
+      url.pathname === "/details"
+        ? handleDetails(request, ip, chooseFormat(url, accept, "json"))
+        : handleRoot(ip, chooseFormat(url, accept, "text"));
+    return respondFor(method, response);
   },
-};
+} satisfies ExportedHandler<Env>;
+
+/** HEAD gets the same status and headers as GET, without a body. */
+function respondFor(method: string, response: Response): Response {
+  return method === "HEAD" ? new Response(null, response) : response;
+}

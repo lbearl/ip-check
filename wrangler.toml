@@ -1,7 +1,21 @@
 name = "ip-bearl-me"
 main = "src/index.ts"
-compatibility_date = "2025-10-11"
+compatibility_date = "2026-11-30"
 
 [[routes]]
 pattern = "ip.bearl.me"
 custom_domain = true
+
+# Per-client limit, counted separately in each Cloudflare location.
+# Period must be 10 or 60 seconds. Needs wrangler 4.36.0 or later.
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 100
+  period = 60
+
+[observability]
+enabled = true
+head_sampling_rate = 0.1
