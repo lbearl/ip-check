@@ -1,14 +1,22 @@
 {
   "name": "ip-check",
   "version": "1.0.0",
-  "main": "index.js",
+  "description": "Cloudflare Worker that returns the caller's public IP address (ip.bearl.me)",
+  "private": true,
+  "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest --run",
+    "check": "npm run typecheck && npm run test"
   },
-  "author": "",
-  "license": "ISC",
-  "description": "",
+  "author": "Luke Bearl",
+  "license": "MIT",
   "devDependencies": {
-    "wrangler": "^4.42.2"
+    "@cloudflare/workers-types": "^4.20260702.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.1"
   }
 }
